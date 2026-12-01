@@ -518,6 +518,20 @@ button.primary{font-size:20px!important;letter-spacing:.12em!important;box-shado
 .cptr h1{text-align:left}.cptr .simu{border-radius:12px;border:1px solid #6b4d08}
 #app:has(>.cptr){padding-bottom:0}
 .cptr .cptl{display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:none}.cptr .cptl button{padding:10px 8px}.cptr .cpth{margin:0;color:var(--or);font-weight:600;text-align:center}
+
+.coach-btn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left}
+.coach-btn small{font-weight:500;opacity:.8;font-size:13px}
+.coach-hero{background:linear-gradient(140deg,rgba(255,106,31,.22),rgba(255,255,255,.03) 60%)}
+.constat{padding:12px 0;border-top:1px solid var(--line)}
+.constat:first-of-type{border-top:0}
+.constat .conseil{margin-top:6px;padding-left:10px;border-left:3px solid var(--accent)}
+.constat.bon .conseil{border-left-color:var(--ok)}
+.blocs{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.bloc{padding:10px 12px;border-radius:12px;background:var(--surface);border:1px solid var(--line)}
+.bloc.echauffement{border-left:4px solid var(--ok)}.bloc.travail{border-left:4px solid var(--accent)}.bloc.final{border-left:4px solid var(--mid)}
+.chips2{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0 6px}
+.pill.demo{color:#1b0d04;background:var(--mid);border-color:var(--mid)}
+.chips2 i{font-style:normal;font-weight:800;font-size:13px;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--surface2);border:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -530,7 +544,8 @@ button.primary{font-size:20px!important;letter-spacing:.12em!important;box-shado
 var NB = 25;
 var MAXT = { DTL: 5, FU: 6 };
 // i = index du tireur (0..), k = index du plateau de ce tireur (0..24)
-function posteDe(disc, i, k) {
+function posteDe(disc, i, k, s) {
+  if (s && s.prog && s.prog[k]) return s.prog[k]; // séance d'entraînement du coach : poste imposé par le programme
   if (disc === 'DTL') return ((i + Math.floor(k / 5)) % 5) + 1; // 5 plateaux par poste puis décalage à droite
   return (((i % 5) + k) % 5) + 1;                              // FU : on avance d'un poste après chaque tir
 }
@@ -540,8 +555,8 @@ function etat(s) {
   var N = s.tireurs.length, n = s.tirs.length, total = N * NB;
   var fini = n >= total, i = n % N, k = Math.floor(n / N);
   return { N: N, n: n, total: total, fini: fini, i: i, k: k,
-    poste: fini ? 0 : posteDe(s.disc, i, k),
-    rotation: s.disc === 'DTL' && !fini && n > 0 && n % (N * 5) === 0 && s.ack !== n };
+    poste: fini ? 0 : posteDe(s.disc, i, k, s),
+    rotation: s.disc === 'DTL' && !s.prog && !fini && n > 0 && n % (N * 5) === 0 && s.ack !== n };
 }
 function bilan(s) {
   var N = s.tireurs.length;
@@ -564,13 +579,193 @@ function classement(s) {
   return b;
 }
 function symb(disc, r) { return r === null || r === undefined ? '' : disc === 'DTL' ? String(pts('DTL', r)) : String(r); }
+/* ---- COACH : analyse des tirs d'un tireur, conseils et programme d'entraînement adaptatif (DTL) ----
+   Données : chaque feuille { disc, date, tireurs[], tirs[], prog?, entrainement?, meteo? }.
+   tirs[k * N + i] = résultat du plateau k du tireur i : 1 = cassé au 1er coup, 2 = au 2e coup, 0 = raté.
+   Aucune donnée n'est inventée : chaque constat indique sur combien de plateaux il repose. */
+var COACH = (function () {
+  var NBP = 25, NPOSTES = 5, DEMI_VIE = 45 * 864e5; // les tirs récents pèsent plus (demi-vie 45 jours)
+
+  function posteDeTir(s, i, k) {
+    if (s.prog && s.prog[k]) return s.prog[k];
+    return ((i + Math.floor(k / 5)) % 5) + 1;
+  }
+  // tous les plateaux DTL d'un tireur, du plus ancien au plus récent
+  function extraire(ses, cle, slugFn) {
+    var T = [];
+    Object.keys(ses).forEach(function (id) {
+      var s = ses[id]; if (!s || s.disc !== 'DTL' || !s.tireurs) return;
+      var N = s.tireurs.length;
+      s.tireurs.forEach(function (t, i) {
+        if (slugFn(t.nom) !== cle) return;
+        var prec = null;
+        for (var k = 0; k < NBP; k++) {
+          var r = s.tirs[k * N + i]; if (r === undefined || r === null) break;
+          var p = posteDeTir(s, i, k);
+          T.push({ id: id, d: s.date, k: k, poste: p, r: +r, nouveau: prec !== p, vent: s.meteo ? +s.meteo.vent || 0 : null, ent: !!(s.entrainement || s.prog) });
+          prec = p;
+        }
+      });
+    });
+    T.sort(function (a, b) { return a.d - b.d || a.k - b.k; });
+    return T;
+  }
+  function poids(t, maintenant) { return Math.pow(0.5, Math.max(0, maintenant - t.d) / DEMI_VIE); }
+  function agreger(L, maintenant) {
+    var a = { n: 0, w: 0, c1: 0, c2: 0, r0: 0, wc1: 0, wcas: 0, pts: 0 };
+    L.forEach(function (t) { var w = poids(t, maintenant); a.n++; a.w += w; a.pts += t.r === 1 ? 3 : t.r === 2 ? 2 : 0;
+      if (t.r === 1) { a.c1++; a.wc1 += w; a.wcas += w; } else if (t.r === 2) { a.c2++; a.wcas += w; } else a.r0++; });
+    a.p1 = a.w ? a.wc1 / a.w : 0;      // réussite au 1er coup (pondérée par la fraîcheur)
+    a.pc = a.w ? a.wcas / a.w : 0;     // plateaux cassés
+    a.ppp = a.n ? a.pts / a.n : 0;     // points par plateau (sur 3)
+    return a;
+  }
+  // réussite « lissée » : un poste peu tiré est ramené vers la moyenne du tireur (évite les conclusions sur 3 plateaux)
+  function lisser(a, base, force) { return (a.wc1 + force * base) / (a.w + force); }
+
+  function analyser(ses, cle, slugFn, maintenant) {
+    maintenant = maintenant || Date.now();
+    var T = extraire(ses, cle, slugFn), G = agreger(T, maintenant);
+    var res = { tirs: T.length, global: G, postes: [], constats: [], series: [], niveau: '' };
+    if (!T.length) return res;
+    for (var p = 1; p <= NPOSTES; p++) {
+      var a = agreger(T.filter(function (t) { return t.poste === p; }), maintenant);
+      a.poste = p; a.lisse = lisser(a, G.p1, 12); res.postes.push(a);
+    }
+    // séries complètes (25 plateaux) : total sur 75
+    var parId = {};
+    T.forEach(function (t) { (parId[t.id] = parId[t.id] || { d: t.d, pts: 0, n: 0, ent: t.ent }); parId[t.id].pts += t.r === 1 ? 3 : t.r === 2 ? 2 : 0; parId[t.id].n++; });
+    res.series = Object.keys(parId).map(function (k) { return parId[k]; }).filter(function (x) { return x.n === NBP; }).sort(function (a, b) { return a.d - b.d; });
+    var moy = G.ppp * 25;
+    res.niveau = moy >= 66 ? 'Confirmé' : moy >= 54 ? 'Solide' : moy >= 40 ? 'En progression' : 'Débutant';
+    res.constats = constater(res, T, maintenant);
+    return res;
+  }
+
+  function pc(x) { return Math.round(100 * x); }
+  // comparaison « à poste égal » : A et B sont comparés poste par poste, pour ne pas confondre
+  // l'effet étudié (fin de série, changement de poste, vent) avec la difficulté du poste
+  function comparer(T, estA, estB, now) {
+    var dA = 0, dB = 0, w = 0, nA = 0, nB = 0;
+    for (var p = 1; p <= NPOSTES; p++) {
+      var A = agreger(T.filter(function (t) { return t.poste === p && estA(t); }), now), B = agreger(T.filter(function (t) { return t.poste === p && estB(t); }), now);
+      nA += A.n; nB += B.n; if (A.n < 3 || B.n < 3) continue;
+      var q = Math.min(A.n, B.n); dA += q * A.p1; dB += q * B.p1; w += q;
+    }
+    return { a: w ? dA / w : 0, b: w ? dB / w : 0, w: w, nA: nA, nB: nB };
+  }
+  function confiance(n) { return n >= 120 ? 'fiable' : n >= 50 ? 'probable' : 'à confirmer'; }
+
+  function constater(res, T, now) {
+    var C = [], G = res.global, P = res.postes.filter(function (p) { return p.n >= 10; });
+    // 1. poste faible / poste fort
+    if (P.length >= 3) {
+      var f = P.slice().sort(function (a, b) { return a.lisse - b.lisse; })[0], b = P.slice().sort(function (a, c) { return c.lisse - a.lisse; })[0];
+      if (b.lisse - f.lisse >= 0.06) {
+        C.push({ cle: 'poste', poids: (b.lisse - f.lisse) * 10, n: f.n, titre: 'Poste ' + f.poste + ' : le point faible',
+          fait: 'Au poste ' + f.poste + ', ' + pc(f.p1) + ' % au 1er coup, contre ' + pc(b.p1) + ' % au poste ' + b.poste + ' (' + f.n + ' plateaux tirés à ce poste).',
+          conseil: CONSEIL_POSTE[f.poste], poste: f.poste });
+      }
+    }
+    // 2. premier plateau après un changement de poste
+    var cr = comparer(T, function (t) { return t.nouveau; }, function (t) { return !t.nouveau; }, now);
+    if (cr.w >= 10 && cr.b - cr.a >= 0.08)
+      C.push({ cle: 'reprise', poids: (cr.b - cr.a) * 8, n: cr.nA, titre: 'Le premier plateau après chaque changement de poste',
+        fait: 'Premier plateau à un nouveau poste : ' + pc(cr.a) + ' % au 1er coup, contre ' + pc(cr.b) + ' % pour les suivants, à poste égal (' + cr.nA + ' changements de poste).',
+        conseil: 'Avant d\'appeler, refaire sa routine en entier à chaque nouveau poste : pieds orientés vers la zone de casse, regard sur le haut de la fosse, une respiration, puis l\'appel. Ne pas « continuer » le poste précédent.' });
+    // 3. dépendance au deuxième coup
+    var cas = G.c1 + G.c2;
+    if (cas >= 30 && G.c2 / cas >= 0.22)
+      C.push({ cle: 'second', poids: (G.c2 / cas - 0.15) * 10, n: cas, titre: 'Trop de plateaux sauvés au 2e coup',
+        fait: Math.round(100 * G.c2 / cas) + ' % des plateaux cassés le sont au 2e coup : chaque fois, 1 point perdu sur 3.',
+        conseil: 'Le 1er coup part souvent trop tôt (avant d\'avoir lu la trajectoire) ou trop tard (plateau déjà loin). Travailler un départ du fusil franc et un tir au premier « accroché » visuel, sans corriger.' });
+    // 4. fin de série
+    // début / fin de série : seulement en vraies séries (hors entraînement), à poste égal
+    var M = T.filter(function (t) { return !t.ent; }), cf = comparer(M, function (t) { return t.k < 10; }, function (t) { return t.k >= 15; }, now);
+    var deb = { p1: cf.a, n: cf.nA }, fin = { p1: cf.b, n: cf.nB };
+    if (cf.w >= 15 && deb.p1 - fin.p1 >= 0.08)
+      C.push({ cle: 'fin', poids: (deb.p1 - fin.p1) * 8, n: fin.n, titre: 'La concentration baisse en fin de série',
+        fait: 'À poste égal : ' + pc(deb.p1) + ' % au 1er coup sur les 10 premiers plateaux, ' + pc(fin.p1) + ' % sur les 10 derniers.',
+        conseil: 'Garder le même rythme jusqu\'au bout : boire entre les postes, ne pas compter les points pendant la série, et refaire la routine complète sur les 5 derniers plateaux.' });
+    if (cf.w >= 15 && fin.p1 - deb.p1 >= 0.08)
+      C.push({ cle: 'debut', poids: (fin.p1 - deb.p1) * 8, n: deb.n, titre: 'Démarrages lents',
+        fait: 'À poste égal : ' + pc(deb.p1) + ' % au 1er coup sur les 10 premiers plateaux, contre ' + pc(fin.p1) + ' % sur les 10 derniers.',
+        conseil: 'S\'échauffer avant la série : quelques montées de fusil à vide et 5 plateaux d\'échauffement au poste le plus facile.' });
+    // 5. vent
+    var cv = comparer(T.filter(function (t) { return t.vent !== null; }), function (t) { return t.vent >= 20; }, function (t) { return t.vent < 12; }, now);
+    if (cv.nA >= 20 && cv.nB >= 20 && cv.w >= 15 && cv.b - cv.a >= 0.08)
+      C.push({ cle: 'vent', poids: (cv.b - cv.a) * 6, n: cv.nA, titre: 'Le vent coûte des points',
+        fait: 'À poste égal, vent de 20 km/h ou plus : ' + pc(cv.a) + ' % au 1er coup ; vent faible : ' + pc(cv.b) + ' %.',
+        conseil: 'Par vent, le plateau monte, plonge ou dérive : attendre qu\'il soit « posé » sur sa trajectoire avant de tirer, et venir s\'entraîner aussi les jours de vent.' });
+    // 6. régularité et tendance
+    var S = res.series;
+    if (S.length >= 5) {
+      var v = S.map(function (x) { return x.pts; }), m = v.reduce(function (a, b) { return a + b; }, 0) / v.length,
+        et = Math.sqrt(v.reduce(function (a, b) { return a + (b - m) * (b - m); }, 0) / v.length);
+      if (et >= 6) C.push({ cle: 'regul', poids: et / 6, n: S.length, titre: 'Des séries irrégulières',
+        fait: 'Écart moyen de ' + Math.round(et) + ' points d\'une série à l\'autre (moyenne ' + Math.round(m) + '/75 sur ' + S.length + ' séries).',
+        conseil: 'L\'irrégularité vient rarement de la technique : fixer une routine identique à chaque plateau (position, regard, respiration, appel) et la garder, même après un zéro.' });
+      var r = S.slice(-8), x0 = (r.length - 1) / 2, num = 0, den = 0; r.forEach(function (x, i) { num += (i - x0) * (x.pts - m); den += (i - x0) * (i - x0); });
+      var pente = den ? num / den : 0;
+      if (r.length >= 5 && Math.abs(pente) >= 0.8) C.push({ cle: 'tendance', poids: 0.1, n: r.length, bon: pente > 0, titre: pente > 0 ? 'En progrès' : 'Petite baisse récente',
+        fait: (pente > 0 ? '+' : '') + (Math.round(pente * 10) / 10).toString().replace('.', ',') + ' point par série en moyenne sur les ' + r.length + ' dernières séries.',
+        conseil: pente > 0 ? 'Continuer sur ce rythme : le programme ci-dessous garde le même équilibre.' : 'Revenir aux bases : moins de plateaux, plus de qualité. Le programme insiste sur la routine.' });
+    }
+    C.forEach(function (c) { c.confiance = confiance(c.n); });
+    return C.sort(function (a, b) { return b.poids - a.poids; });
+  }
+
+  var CONSEIL_POSTE = {
+    1: 'Poste 1 : les plateaux qui partent vers la droite sont les plus coupés. Orienter les pieds un peu plus à droite pour garder le swing libre, et regarder le haut de la fosse côté droit.',
+    2: 'Poste 2 : les trajectoires sont presque droites mais légèrement croisées vers la droite. Ne pas tirer « en face » trop tôt : laisser le plateau se décaler.',
+    3: 'Poste 3 : le plus de plateaux droits et montants. Le piège est de tirer dessous : monter le fusil franchement sur le plateau et tirer en le couvrant légèrement.',
+    4: 'Poste 4 : symétrique du poste 2, plateaux légèrement croisés vers la gauche. Garder la joue collée à la crosse pendant le swing vers la gauche.',
+    5: 'Poste 5 : les plateaux qui partent vers la gauche sont les plus coupés. Orienter les pieds un peu plus à gauche et partir du haut de la fosse côté gauche.'
+  };
+
+  /* Programme : 25 plateaux répartis selon les faiblesses, en blocs, avec un échauffement et un final « comme en match ».
+     Plus un poste est faible, plus il reçoit de plateaux ; chaque poste en reçoit au moins 2 pour ne rien perdre. */
+  function programme(res, nb, graine) {
+    nb = nb || 25;
+    var P = res.postes.length ? res.postes : [1, 2, 3, 4, 5].map(function (p) { return { poste: p, lisse: 0.6, n: 0 }; });
+    var rnd = (function (s) { return function () { s = (s * 16807) % 2147483647; return s / 2147483647; }; })(graine || 7);
+    var poidsP = P.map(function (p) { return Math.pow(Math.max(0.05, 1 - p.lisse), 1.6) + 0.04; }), tot = poidsP.reduce(function (a, b) { return a + b; }, 0);
+    var fort = P.slice().sort(function (a, b) { return b.lisse - a.lisse; })[0].poste;
+    var echauf = 2, final = 5, travail = nb - echauf - final;
+    var parts = P.map(function (p, i) { return { poste: p.poste, x: travail * poidsP[i] / tot }; });
+    parts.forEach(function (q) { q.n = Math.max(2, Math.floor(q.x)); });
+    var reste = travail - parts.reduce(function (a, q) { return a + q.n; }, 0);
+    parts.slice().sort(function (a, b) { return (b.x - Math.floor(b.x)) - (a.x - Math.floor(a.x)); }).forEach(function (q) { if (reste > 0) { q.n++; reste--; } });
+    while (reste < 0) { var mx = parts.slice().sort(function (a, b) { return b.n - a.n; })[0]; mx.n--; reste++; }
+    var blocs = [{ type: 'echauffement', poste: fort, n: echauf, but: 'Échauffement au poste ' + fort + ' (votre meilleur) : se mettre en confiance.' }];
+    parts.slice().sort(function (a, b) { return b.n - a.n; }).forEach(function (q) {
+      var p = P.filter(function (x) { return x.poste === q.poste; })[0];
+      blocs.push({ type: 'travail', poste: q.poste, n: q.n, but: q.n >= 5 ? 'Bloc de répétition : même poste, même routine, pour automatiser le geste.' : 'Entretien : garder ses repères à ce poste.', cible: p && p.n && q.n >= 4 && p.lisse < 0.88 ? Math.min(92, pc(p.lisse) + 10) : null });
+    });
+    var mf = []; for (var i = 0; i < final; i++) mf.push(1 + Math.floor(rnd() * 5));
+    blocs.push({ type: 'final', postes: mf, n: final, but: 'Final « comme en match » : un poste différent à chaque plateau, la routine complète à chaque fois.' });
+    var ordre = []; blocs.forEach(function (b) { if (b.postes) ordre = ordre.concat(b.postes); else for (var j = 0; j < b.n; j++) ordre.push(b.poste); });
+    return { blocs: blocs, ordre: ordre, repartition: [1, 2, 3, 4, 5].map(function (p) { return ordre.filter(function (x) { return x === p; }).length; }) };
+  }
+
+  // bilan d'une séance d'entraînement : réussite par poste comparée au profil d'avant
+  function bilanSeance(s, i, avant) {
+    var N = s.tireurs.length, par = {}, k, r, p;
+    for (k = 0; k < NBP; k++) { r = s.tirs[k * N + i]; if (r === undefined) break; p = posteDeTir(s, i, k); par[p] = par[p] || { n: 0, c1: 0 }; par[p].n++; if (+r === 1) par[p].c1++; }
+    return Object.keys(par).map(function (q) { var a = par[q], b = avant && avant.postes[q - 1]; return { poste: +q, n: a.n, p1: a.c1 / a.n, avant: b && b.n ? b.p1 : null }; });
+  }
+
+  return { analyser: analyser, programme: programme, posteDeTir: posteDeTir, bilanSeance: bilanSeance, extraire: extraire };
+})();
+
+
 if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts, etat: etat, bilan: bilan, classement: classement, NB: NB };
 </script>
 
 <script>
 (function () {
   var CLUB = 'BTC GAS';
-  var DEMO = true; // feuilles de démonstration (identifiants « demo… ») : passer à false pour les masquer partout
+  var DEMO = lget('btc.demo', true); // mode Démo (feuilles « demo… » visibles) ou Réel : réglage du club, changé dans l'espace administrateur
   function ecarte(id, date) { return /^demo/.test(id) ? !DEMO : !(date >= PURGE); }
   var PURGE = 1794306349000; // les feuilles d'essai antérieures à cette date sont écartées
   var CLUB_PASS = '0000'; // mot de passe provisoire de l'espace club
@@ -638,13 +833,17 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
       else if (a.j && a.j.error) { st.membre = null; jetonM = null; lset('btc.membre', null); if (st.ecran === 'accueil' || st.ecran === 'membre') render(); } // le code du club a changé
     }).catch(function () {});
   }
-  function reglages() { if (!HORS) return; fbAv();
+  function reglages() { if (!HORS) return; fbAv(); modeLire();
     fetch(FB + 'reglages/sync').then(function (r) { return r.ok ? r.json() : null; }).then(function (j) { var m = j && j.fields && j.fields.maj ? Number(j.fields.maj.integerValue || j.fields.maj.doubleValue || 0) : 0; if (m > lget('btc.full', 0)) fbSync('tout'); }).catch(function () {});
     fetch(FB + 'reglages/lanceurs').then(function (r) { return r.ok ? r.json() : null; }).then(function (j) { if (!j) return; st.lanceurs = fbDec({ mapValue: { fields: j.fields || {} } }); lset('btc.lanc', st.lanceurs); }).catch(function () {});
     fetch(FB + 'reglages/club').then(function (r) { if (r.status === 200 || r.status === 404) { var on = r.status === 200; if (on !== MEMBRES) { MEMBRES = on; lset('btc.mOn', on); if (st.ecran === 'accueil') render(); } } }).catch(function () {}); }
   st.lanceurs = lget('btc.lanc', {});
   function lancCompte(l) { var d = (st.lanceurs[l] || {}).depuis || 0, n = 0, vus = {}; [st.ses, st.pauses, st.direct || {}, st.cours ? { c: st.cours } : {}].forEach(function (o) { Object.keys(o).forEach(function (k) { var c = o[k], id = (c && c.id) || k; if (!c || vus[id] || c.pas !== l || !c.tirs || !(c.date >= d)) return; vus[id] = 1; n += c.tirs.length; }); }); return n; }
   function lancAlerte(l) { var o = st.lanceurs[l]; if (!o || !o.cap) return ''; var r = o.cap - lancCompte(l); return r <= Math.max(25, o.cap * 0.15) ? '<p class="err">Lanceur ' + STAND[l] + ' : il reste environ ' + Math.max(0, r) + ' plateaux, à recharger.</p>' : ''; }
+  /* ---- mode Démo / Réel : un réglage pour tout le club (base : reglages/mode) ---- */
+  function modeLire() { fetch(FB + 'reglages/mode').then(function (r) { return r.ok ? r.json() : null; }).then(function (j) { if (!j || !j.fields) return; var v = fbDec({ mapValue: { fields: j.fields } }); var d = v.demo !== false; if (d !== DEMO) modeAppliquer(d); }).catch(function () {}); }
+  function modeAppliquer(d) { DEMO = d; lset('btc.demo', d); if (!d) { Object.keys(st.ses).forEach(function (id) { if (ecarte(id, st.ses[id].date)) delete st.ses[id]; }); Object.keys(st.pauses || {}).forEach(function (id) { if (/^demo/.test(id)) delete st.pauses[id]; }); saveLocal(); } else fbSync('tout'); render(); }
+  function modeSauve(d) { return fetch(FB + 'reglages/mode', { method: 'PATCH', headers: fbTete(), body: JSON.stringify({ fields: fbEnc({ demo: d, maj: Date.now() }).mapValue.fields }) }); }
   function lancSauve() { lset('btc.lanc', st.lanceurs); return fetch(FB + 'reglages/lanceurs', { method: 'PATCH', headers: fbTete(), body: JSON.stringify({ fields: fbEnc(st.lanceurs).mapValue.fields }) }); }
   st.cc = null; // { code, maj, per } lisible par l'administrateur seulement
   function codePerime(c) { if (!c || !c.code || !c.per || c.per === 'jamais') return false; var J = new Date(); J.setHours(0, 0, 0, 0); var lim = c.per === 'jour' ? J.getTime() : J.getTime() - ((J.getDay() + 6) % 7) * 86400000; return !(c.maj >= lim); }
@@ -756,7 +955,7 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
   function vAvatar() { if (!st.membre) return vMembre(); return entete('Mon avatar', 'membre') + '<div class="card">' + avEdit() + '</div>'; }
   function vMembre() {
     var h = entete('Espace membre', 'accueil');
-    if (st.membre) return h + '<div class="card"><h2>' + esc(st.membre.nom) + '</h2><p class="muted">Vous êtes connecté sur ce téléphone.</p><button class="primary" data-act="tireur" data-k="' + st.membre.k + '">Mes statistiques</button>' + (window.THREE ? '<button data-act="aller" data-e="avatar">Mon avatar</button>' : '') + '<button data-act="aller" data-e="fusil">Mon fusil</button>' + '<button class="ghost" data-act="membreout">Me déconnecter</button></div>';
+    if (st.membre) return h + '<div class="card"><h2>' + esc(st.membre.nom) + '</h2><p class="muted">Vous êtes connecté sur ce téléphone.</p><button class="primary" data-act="tireur" data-k="' + st.membre.k + '">Mes statistiques</button><button data-act="tireur" data-k="' + st.membre.k + '" data-c="1">Mon coach</button>' + (window.THREE ? '<button data-act="aller" data-e="avatar">Mon avatar</button>' : '') + '<button data-act="aller" data-e="fusil">Mon fusil</button>' + '<button class="ghost" data-act="membreout">Me déconnecter</button></div>';
     return h + '<div class="card"><h2>Connexion</h2><p class="muted">' + (st.apres ? 'Il faut être connecté pour noter une planche. ' : '') + 'Un seul nom et un seul code pour toute l\'appli : votre nom et votre code personnel à 4 chiffres, les mêmes qu\'au pas de tir.</p><button class="primary" data-act="compte">Me connecter</button></div>';
   }
   function fbFiches() { if (!jeton) return; fetch(FB + 'fiches?pageSize=300', { headers: fbTete() }).then(function (r) { return r.ok ? r.json() : {}; }).then(function (j) { (j.documents || []).forEach(function (d) { var id = d.name.split('/').pop(), v = fbDec({ mapValue: { fields: d.fields || {} } }); st.lic[id] = Object.assign(st.lic[id] || {}, v, { _s: 1 }); }); saveLocal(); if (st.ecran === 'club' && st.fiche === null) render(); }).catch(function () {}); }
@@ -819,7 +1018,7 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
   /* ---- planches en cours, visibles en direct au club-house ---- */
   var dirT = null, DIRECT_ON = true;
   function vivre(s0) { var s = s0 || st.cours; if (!HORS || !DIRECT_ON || !s) return; if (s === st.cours) s.go = 1; // démarrée : elle occupe le pas, même avant le premier tir
- fetch(FB + 'direct/' + encodeURIComponent(s.id), { method: 'PATCH', headers: fbTete(), body: JSON.stringify({ fields: fbEnc({ disc: s.disc, pas: s.pas || '', date: s.date, maj: Date.now(), tel: ME, num: s.num || '', no: s.no || 0, concours: s.concours || '', manche: s.manche || 0, groupe: s.groupe || 0, tireurs: s.tireurs, tirs: s.tirs, go: s.go ? 1 : 0 }).mapValue.fields }) }).catch(function () {}); }
+ fetch(FB + 'direct/' + encodeURIComponent(s.id), { method: 'PATCH', headers: fbTete(), body: JSON.stringify({ fields: fbEnc({ disc: s.disc, pas: s.pas || '', date: s.date, maj: Date.now(), tel: ME, num: s.num || '', no: s.no || 0, concours: s.concours || '', manche: s.manche || 0, groupe: s.groupe || 0, tireurs: s.tireurs, tirs: s.tirs, go: s.go ? 1 : 0, prog: s.prog || [], entrainement: !!s.prog }).mapValue.fields }) }).catch(function () {}); }
   function mort(id) { if (!HORS || !DIRECT_ON || !id) return; fetch(FB + 'direct/' + encodeURIComponent(id), { method: 'DELETE' }).catch(function () {}); }
   function fbDirect() { if (!HORS || !DIRECT_ON) return; fbListe('direct', '', {}).then(function (d) { var av = Object.keys(st.direct || {}).join(); st.direct = d; setTimeout(direProch, 0); var parti = false, ailleurs = function (c) { return c && d[c.id] && d[c.id].tel && d[c.id].tel !== ME && !(c.pris > Date.now() - 20000); };
     Object.keys(st.pauses).forEach(function (id) { if (ailleurs(st.pauses[id])) { delete st.pauses[id]; parti = true; } }); if (ailleurs(st.cours)) { st.cours = null; parti = true; if (st.ecran === 'tir') st.ecran = 'accueil'; } if (parti) saveLocal();
@@ -840,7 +1039,7 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
     if (st.ecran !== 'tir' && st.ecran !== 'planche' && st.ecran !== 'club') render();
   }
   function corpsLic(l) { var o = {}; ['nom', 'prenom', 'nomf', 'licence', 'categorie', 'tel', 'mail', 'notes'].forEach(function (k) { if (l[k]) o[k] = l[k]; }); return o; }
-  function corpsSes(s) { var o = { disc: s.disc, date: s.date, tireurs: s.tireurs, tirs: s.tirs, termine: true }; if (s.num) { o.pas = s.pas || ''; o.num = s.num; o.no = s.no || 0; } if (s.meteo) o.meteo = s.meteo; if (s.fin) o.fin = s.fin; if (s.concours) { o.concours = s.concours; o.manche = s.manche; o.groupe = s.groupe; } return o; }
+  function corpsSes(s) { var o = { disc: s.disc, date: s.date, tireurs: s.tireurs, tirs: s.tirs, termine: true }; if (s.num) { o.pas = s.pas || ''; o.num = s.num; o.no = s.no || 0; } if (s.meteo) o.meteo = s.meteo; if (s.fin) o.fin = s.fin; if (s.prog) { o.prog = s.prog; o.entrainement = true; } if (s.concours) { o.concours = s.concours; o.manche = s.manche; o.groupe = s.groupe; } return o; }
   function meteoFeuille(s) { var m = s && s.meteo; if (!m) return ''; return 'Météo : ' + m.t + ' °C, ' + (MET[m.code] || '').toLowerCase() + ', vent ' + m.vent + ' km/h ' + ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'][Math.round((m.dir || 0) / 45) % 8]; }
   var STAND = { A: 'DTL B', B: 'FU', C: 'DTL A' }; // noms des pas de tir du club
   function nomPas(disc, pas) { return STAND[pas] || disc; }
@@ -879,8 +1078,9 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
     }
     if (!tireurs.length) { st.msg = 'Inscrivez au moins un tireur.'; return render(); }
     if (!attente && pasPris(p.disc, p.pas)) { st.msg = 'Une planche est déjà en cours sur ' + nomPas(p.disc, p.pas) + '. Touchez « Préparer pour plus tard » : elle passera dès que le pas sera libre.'; return render(); }
-    var nv = { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), disc: p.disc, pas: p.pas || '', date: Date.now(), tireurs: tireurs, tirs: [], ack: 0 };
+    var nv = { id: (DEMO ? 'demo' : 's') + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), disc: p.disc, pas: p.pas || '', date: Date.now(), tireurs: tireurs, tirs: [], ack: 0 };
     if (p.conc) { nv.concours = p.conc.id; nv.manche = p.conc.m; nv.groupe = p.conc.g; }
+    if (p.prog) { nv.prog = p.prog.slice(0, NB); nv.entrainement = true; }
     var J0 = new Date(); J0.setHours(0, 0, 0, 0); var tj = J0.getTime(), ta = new Date(J0.getFullYear(), 0, 1).getTime(), pre = nv.pas || nv.disc, seq = 0, nAn = 0, mxNo = 0, vus = {};
     [st.ses, st.pauses, st.direct || {}, st.cours ? { c: st.cours } : {}].forEach(function (o) { Object.keys(o).forEach(function (k) { var c = o[k], id = c.id || k; if (!c || vus[id] || !(c.date >= ta)) return; vus[id] = 1; nAn++; if (c.no > mxNo) mxNo = c.no; if (c.date >= tj && (c.pas || c.disc) === pre) { var m = /-(\d+)$/.exec(c.num || ''); seq = Math.max(seq + (m ? 0 : 1), m ? +m[1] : 0); } }); });
     nv.num = pre + '-' + ('0' + (seq + 1)).slice(-2); nv.no = Math.max(mxNo, nAn) + 1; // n° du jour par pas de tir, et n° de l'année
@@ -997,10 +1197,10 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
   function marks(disc, arr, cls) { return arr.map(function (r, j) { return '<span class="m ' + (r === null || r === undefined ? '' : 'r' + r) + '"' + (cls ? ' ' + cls(j) : '') + '>' + symb(disc, r) + '</span>'; }).join(''); }
   function entete(titre, retour) {
     var p = sync === 'ok' ? '<span class="pill on">Partagé</span>' : sync === 'attente' ? '<span class="pill">Connexion</span>' : '<span class="pill">' + (HORS ? 'Hors ligne' : 'Ce téléphone') + '</span>';
-    return '<header class="bar">' + (retour ? '<button class="ghost" data-act="aller" data-e="' + retour + '" aria-label="Retour">Retour</button>' : '') + '<h1>' + titre + '</h1>' + p + '</header>';
+    return '<header class="bar">' + (retour ? '<button class="ghost" data-act="aller" data-e="' + retour + '" aria-label="Retour">Retour</button>' : '') + '<h1>' + titre + '</h1>' + (DEMO ? '<span class="pill demo">Démo</span>' : '') + p + '</header>';
   }
   function vAccueil() {
-    var p = sync === 'ok' ? '<span class="pill on">Partagé</span>' : sync === 'attente' ? '<span class="pill">Connexion</span>' : '<span class="pill">' + (HORS ? 'Hors ligne' : 'Ce téléphone') + '</span>';
+    var p = sync === 'ok' ? '<span class="pill on">Partagé</span>' : sync === 'attente' ? '<span class="pill">Connexion</span>' : '<span class="pill">' + (HORS ? 'Hors ligne' : 'Ce téléphone') + '</span>'; if (DEMO) p = '<span class="pill demo" style="top:52px">Démo</span>' + p;
     var h = '<div class="hero"><svg viewBox="0 0 400 230" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">' +
       '<circle cx="318" cy="64" r="86" fill="rgba(255,150,70,.10)"/><circle cx="318" cy="64" r="52" fill="rgba(255,150,70,.10)"/>' +
       '<path d="M0 178 Q 70 150 150 168 T 300 150 T 400 160 V230 H0Z" fill="#0f2c22"/><path d="M0 200 Q 110 176 210 194 T 400 184 V230 H0Z" fill="#0a2019"/>' +
@@ -1040,13 +1240,13 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
     var b = bilan(s), N = e.N, suiv = (e.n + 1 < e.total) ? { i: (e.n + 1) % N, k: Math.floor((e.n + 1) / N) } : null;
     var d = s.disc === 'DTL';
     var h = entete(s.disc + ' ' + (e.k + 1) + '/25', 'accueil') + (s.num ? '<p class="small muted" style="margin:-8px 0 0">' + numTxt(s) + '</p>' : '') + '<div class="tirv">' + voixSw() + '<div class="prog"><i style="width:' + Math.round(100 * e.n / e.total) + '%"></i></div>';
-    var occ = {}; for (var q = 0; q < N; q++) { var ii = (e.i + q) % N, kk = (!d && ii < e.i) ? e.k + 1 : e.k; if (kk < NB) { var pp = posteDe(s.disc, ii, kk); if (!occ[pp]) occ[pp] = ii + 1; } }
+    var occ = {}; for (var q = 0; q < N; q++) { var ii = (e.i + q) % N, kk = (!d && ii < e.i) ? e.k + 1 : e.k; if (kk < NB) { var pp = posteDe(s.disc, ii, kk, s); if (!occ[pp]) occ[pp] = ii + 1; } }
     var bj = bilan(s)[e.i], rj = bj.marks.filter(function (r) { return r === 0; }).length;
     h += '<div class="syn"><span class="cap"></span><div class="hud"><b>' + bj.total + '</b><small>point' + (bj.total > 1 ? 's' : '') + '</small><i></i><b class="ko">' + rj + '</b><small>raté' + (rj > 1 ? 's' : '') + '</small></div></div>';
     h += '<div class="postes">' + [1, 2, 3, 4, 5].map(function (pn) { return '<div class="po' + (pn === e.poste ? ' act' : '') + (occ[pn] ? '' : ' vide') + '"><b>' + (occ[pn] || '') + '</b><span>P' + pn + '</span></div>'; }).join('') + '</div>';
     h += '<div class="now"><span class="poste">Poste ' + e.poste + (d ? ' · tir ' + (e.k % 5 + 1) + ' sur 5' : '') + '</span><span class="nom">' + esc(s.tireurs[e.i].nom) + '</span><span class="ctx">Tireur ' + (e.i + 1) + ' · plateau ' + (e.k + 1) + ' sur 25 · ' + b[e.i].total + ' pt' + (b[e.i].total > 1 ? 's' : '') + '</span></div>';
     h += '<div class="shots"><button class="s1" data-act="noter" data-r="1"><span><i class="carts"><i class="cart"></i></i>Cassé au 1er coup</span><b>' + (d ? '3' : '1') + '</b></button><button class="s2" data-act="noter" data-r="2"><span><i class="carts"><i class="cart"></i><i class="cart"></i></i>Cassé au 2e coup</span><b>' + (d ? '2' : '1') + '</b></button><button class="s0" data-act="noter" data-r="0"><span><i class="miss"></i>' + (d ? 'Raté' : 'Zéro') + '</span><b>0</b></button></div>';
-    h += '<div class="row" style="justify-content:space-between"><button class="link" data-act="annuler"' + (e.n ? '' : ' disabled') + '>Annuler le dernier tir</button><span class="small muted">' + (suiv ? 'Ensuite : ' + esc(s.tireurs[suiv.i].nom) + ', poste ' + posteDe(s.disc, suiv.i, suiv.k) : 'Dernier tir') + '</span></div>';
+    h += '<div class="row" style="justify-content:space-between"><button class="link" data-act="annuler"' + (e.n ? '' : ' disabled') + '>Annuler le dernier tir</button><span class="small muted">' + (suiv ? 'Ensuite : ' + esc(s.tireurs[suiv.i].nom) + ', poste ' + posteDe(s.disc, suiv.i, suiv.k, s) : 'Dernier tir') + '</span></div>';
     h += '<div class="card"><div class="board">';
     var g0 = Math.floor(e.k / 5) * 5;
     b.forEach(function (x, i) { h += '<div class="l' + (i === e.i ? ' cur' : '') + '"><span>' + (i + 1) + '</span><span class="nm">' + esc(x.nom) + '</span><span class="marks">' + marks(s.disc, x.marks.slice(g0, g0 + 5)) + '</span><span class="tot">' + x.total + '</span></div>'; });
@@ -1056,13 +1256,14 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
     var s = st.ses[st.vue]; if (!s) return vAccueil();
     var c = classement(s), d = s.disc === 'DTL', mx = maxPts(s.disc);
     var h = entete('Résultat ' + s.disc, st.retour || 'accueil') + '<p class="muted">' + fdate(s.date) + (s.num ? ' · ' + numTxt(s) : '') + (s.meteo ? '<br>' + meteoFeuille(s) : '') + '</p><div class="syn"><span class="cap"></span></div><div class="card"><h2>Classement</h2>';
+    h = h.replace('<div class="card"><h2>Classement</h2>', coachBilan(s) + '<div class="card"><h2>Classement</h2>');
     c.forEach(function (x) { h += '<div class="rank clic' + (x.rang === 1 ? ' first' : '') + '" role="button" tabindex="0" ' + (peutVoir(slug(x.nom)) ? 'data-act="tireur" data-k="' + slug(x.nom) + '"' : 'data-act="grille" data-i="' + x.i + '"') + '><span class="rg">' + x.rang + '</span><span><b>' + esc(x.nom) + '</b><br><span class="small muted">' + (d ? x.casses + '/25 cassés, ' : '') + x.premier + ' au 1er coup' + (s.tireurs[x.i].statut === 'invite' ? ' · invité' : '') + (x.exaequo ? ' · ex æquo, barrage' : '') + '</span></span><span class="sc">' + x.total + '<small>/' + mx + '</small></span></div>'; });
     h += '</div><div class="row" style="justify-content:space-between"><h2>Grille de marque</h2>' + (st.clubOk ? '<button class="ghost" data-act="edit">' + (st.edit ? 'Terminer la correction' : 'Corriger un tir') + '</button>' : '') + '</div>';
     if (!st.clubOk) st.edit = false;
     if (st.edit) h += '<p class="small muted">Touchez une case pour changer sa valeur : 1er coup, 2e coup, zéro.</p>';
     bilan(s).forEach(function (x) {
       h += '<div id="gr' + x.i + '" class="card' + (st.edit ? ' edit' : '') + '"><div class="row" style="justify-content:space-between"><b>' + (x.i + 1) + '. ' + esc(x.nom) + '</b><b>' + x.total + '/' + mx + '</b></div><div class="grid5">';
-      for (var j = 0; j < 5; j++) h += '<span class="lab">' + (d ? 'Série ' + (j + 1) + ' · P' + posteDe('DTL', x.i, j * 5) : 'Plateaux ' + (j * 5 + 1) + '-' + (j * 5 + 5)) + '</span>' + marks(s.disc, x.marks.slice(j * 5, j * 5 + 5), function (k) { return 'data-act="cell" data-i="' + x.i + '" data-k="' + (j * 5 + k) + '"'; }) + '<span class="st">' + x.series[j] + '</span>';
+      for (var j = 0; j < 5; j++) h += '<span class="lab">' + (d ? (s.prog ? 'Postes ' + s.prog.slice(j * 5, j * 5 + 5).join('') : 'Série ' + (j + 1) + ' · P' + posteDe('DTL', x.i, j * 5)) : 'Plateaux ' + (j * 5 + 1) + '-' + (j * 5 + 5)) + '</span>' + marks(s.disc, x.marks.slice(j * 5, j * 5 + 5), function (k) { return 'data-act="cell" data-i="' + x.i + '" data-k="' + (j * 5 + k) + '"'; }) + '<span class="st">' + x.series[j] + '</span>';
       h += '</div></div>';
     });
     h += '<div class="stack"><h2>Feuille de marque</h2><div class="sheet"><img alt="Feuille de marque complète" src="' + feuille(s).toDataURL('image/png') + '"></div>';
@@ -1160,7 +1361,7 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
     var corps = ''; ['DTL', 'FU'].forEach(function (dc) {
       var L = [], pl = 0, cas = 0, un = 0, po = [0, 0, 0, 0, 0], pn = [0, 0, 0, 0, 0], mx = maxPts(dc);
       Object.keys(st.ses).forEach(function (id) { var s = st.ses[id]; if (s.disc !== dc) return; bilan(s).forEach(function (x) { if (slug(x.nom) !== k) return; nom = x.nom; L.push({ id: id, d: s.date, t: x.total, num: s.num });
-        x.marks.forEach(function (r, kk) { if (r === null) return; pl++; if (r) cas++; if (r === 1) un++; var p = posteDe(dc, x.i, kk) - 1; po[p] += pts(dc, r); pn[p]++; }); }); });
+        x.marks.forEach(function (r, kk) { if (r === null) return; pl++; if (r) cas++; if (r === 1) un++; var p = posteDe(dc, x.i, kk, s) - 1; po[p] += pts(dc, r); pn[p]++; }); }); });
       if (!L.length) return; L.sort(function (a, b) { return a.d - b.d; }); var tot = L.reduce(function (a, b) { return a + b.t; }, 0), best = Math.max.apply(null, L.map(function (e) { return e.t; })), der = L.slice(-12), ptMax = dc === 'DTL' ? 3 : 1;
       corps += '<div class="card"><h2>' + dc + '</h2><div class="stat3"><div class="kpi"><b>' + L.length + '</b><span>série' + (L.length > 1 ? 's' : '') + '</span></div><div class="kpi"><b>' + dec(tot / L.length) + '<small>/' + mx + '</small></b><span>moyenne</span></div><div class="kpi"><b>' + best + '<small>/' + mx + '</small></b><span>meilleure</span></div><div class="kpi"><b>' + Math.round(100 * cas / pl) + ' %</b><span>plateaux cassés</span></div><div class="kpi"><b>' + Math.round(100 * un / pl) + ' %</b><span>au 1er coup</span></div><div class="kpi"><b>' + pl + '</b><span>plateaux tirés</span></div></div></div>';
       corps += '<div class="card"><h2>Progression ' + dc + '</h2><p class="small muted">Les ' + der.length + ' dernières séries, de la plus ancienne à la plus récente.</p><div class="barres" style="margin-top:18px">' + der.map(function (e) { return '<i style="height:' + Math.max(4, Math.round(100 * e.t / mx)) + '%"><span>' + e.t + '</span></i>'; }).join('') + '</div></div>';
@@ -1171,8 +1372,57 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
       corps += '<div class="card"><h2>Par poste ' + dc + '</h2><p class="small muted">Réussite moyenne à chaque poste, en % des points possibles.</p><div class="barres" style="margin-top:18px">' + po.map(function (v, i) { var pc = pn[i] ? Math.round(100 * v / (pn[i] * ptMax)) : 0; return '<i style="height:' + Math.max(4, pc) + '%"><span>' + pc + '%</span></i>'; }).join('') + '</div><div style="display:flex;gap:5px;text-align:center" class="small muted">' + po.map(function (v, i) { return '<span style="flex:1">P' + (i + 1) + '</span>'; }).join('') + '</div>' + txtF + '</div>';
       corps += '<div class="card"><h2>Séries ' + dc + '</h2>' + L.slice().reverse().slice(0, 15).map(function (e) { return '<div class="item clic" role="button" tabindex="0" data-act="voir" data-id="' + e.id + '"><span>' + fdate(e.d) + (e.num ? ' · ' + numAff(e.num) : '') + '</span><b>' + e.t + '/' + mx + '</b></div>'; }).join('') + '</div>';
     });
-    h = entete(esc(nom || 'Tireur'), st.retourT || 'general'); if (corps) corps += '<div class="card"><h2>Cartouches tirées</h2>' + cartHtml(k, st.membre && st.membre.k === k && st.membre.fusil ? st.membre.fusil.man : 0) + '</div>';
+    h = entete(esc(nom || 'Tireur'), st.retourT || 'general') + '<button class="primary coach-btn" data-act="aller" data-e="coach"><span>Mon coach</span><small>Diagnostic, conseils et séance du jour</small></button>'; if (corps) corps += '<div class="card"><h2>Cartouches tirées</h2>' + cartHtml(k, st.membre && st.membre.k === k && st.membre.fusil ? st.membre.fusil.man : 0) + '</div>';
     return h + (corps || '<p class="muted">Aucune série enregistrée pour ce tireur.</p>');
+  }
+
+  /* ---- MON COACH : diagnostic, conseils et séance d'entraînement adaptée ---- */
+  function nomDe(k) { if (st.lic[k]) return st.lic[k].nom; var n = ''; Object.keys(st.ses).some(function (id) { return (st.ses[id].tireurs || []).some(function (t) { if (slug(t.nom) === k) { n = t.nom; return true; } }); }); return n || (st.membre && st.membre.k === k ? st.membre.nom : ''); }
+  function coachGraine(k) { var g = Math.floor(Date.now() / 864e5); for (var i = 0; i < k.length; i++) g = (g * 31 + k.charCodeAt(i)) % 2147483646; return g + 1; }
+  function coulP(x) { var t = Math.max(0, Math.min(1, (x - 0.45) / 0.45)); return 'hsl(' + Math.round(6 + t * 128) + ',78%,52%)'; }
+  function coachStand(A, prog) {
+    // le pas de tir vu d'en haut : la fosse, les 5 postes en arc, la couleur dit la réussite au 1er coup
+    var W = 360, H = 250, X = [42, 111, 180, 249, 318], Y = [178, 200, 208, 200, 178], s = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block;margin-top:10px" role="img" aria-label="Réussite au premier coup par poste">';
+    s += '<defs><radialGradient id="cz" cx="50%" cy="0%" r="90%"><stop offset="0" stop-color="rgba(255,106,31,.22)"/><stop offset="1" stop-color="rgba(255,106,31,0)"/></radialGradient></defs>';
+    s += '<path d="M180 34 L30 -40 L330 -40 Z" fill="url(#cz)"/><rect x="156" y="22" width="48" height="18" rx="3" fill="#0d1b15" stroke="var(--line)"/><text x="180" y="35" text-anchor="middle" font-size="10" fill="var(--muted)">FOSSE</text>';
+    A.postes.forEach(function (p, i) {
+      var c = p.n ? coulP(p.lisse) : 'var(--line)', r = Math.min(31, 22 + (prog ? prog.repartition[i] * 1.2 : 0));
+      s += '<line x1="180" y1="40" x2="' + X[i] + '" y2="' + (Y[i] - r) + '" stroke="' + c + '" stroke-opacity=".35" stroke-width="2" stroke-dasharray="3 5"/>';
+      s += '<circle cx="' + X[i] + '" cy="' + Y[i] + '" r="' + r + '" fill="' + c + '" fill-opacity=".18" stroke="' + c + '" stroke-width="2.5"/>';
+      s += '<text x="' + X[i] + '" y="' + (Y[i] - 2) + '" text-anchor="middle" font-size="15" font-weight="800" fill="var(--ink)">' + (p.n ? Math.round(100 * p.p1) + '%' : '–') + '</text><text x="' + X[i] + '" y="' + (Y[i] + 13) + '" text-anchor="middle" font-size="10" fill="var(--muted)">P' + (i + 1) + (prog ? ' · ' + prog.repartition[i] + ' pl.' : '') + '</text>';
+    });
+    return s + '</svg>';
+  }
+  function vCoach() {
+    var k = st.tireur, nom = nomDe(k);
+    if (!peutVoir(k)) return entete('Mon coach', 'tireur') + '<p class="muted">Le coach n\'est visible que par le tireur lui-même, dans son espace membre, et par l\'administrateur.</p>';
+    var A = COACH.analyser(st.ses, k, slug), P = COACH.programme(A, NB, coachGraine(k)), G = A.global, h = entete('Mon coach', 'tireur');
+    h += '<div class="card coach-hero"><p class="small muted" style="text-transform:uppercase;letter-spacing:1.5px">' + esc(nom || 'Tireur') + ' · DTL</p>';
+    if (A.tirs < 25) h += '<h2>Premiers pas</h2><p class="muted" style="margin-top:8px">' + (A.tirs ? 'Seulement ' + A.tirs + ' plateaux enregistrés : ' : 'Aucun plateau enregistré : ') + 'le coach a besoin d\'au moins une série complète pour dire quelque chose de fiable. En attendant, voici une séance équilibrée sur les 5 postes.</p>';
+    else h += '<div class="stat3" style="margin-top:6px"><div class="kpi"><b>' + Math.round(100 * G.p1) + ' %</b><span>au 1er coup</span></div><div class="kpi"><b>' + Math.round(100 * G.pc) + ' %</b><span>cassés</span></div><div class="kpi"><b>' + (Math.round(G.ppp * 250) / 10).toString().replace('.', ',') + '</b><span>moy. /75</span></div></div><p class="small muted" style="margin-top:10px">Niveau : <b style="color:var(--accent-ink)">' + A.niveau + '</b> · ' + A.tirs + ' plateaux analysés, les plus récents comptent davantage.</p>';
+    h += '</div>';
+    h += '<div class="card"><h2>Votre pas de tir</h2><p class="small muted">Réussite au 1er coup à chaque poste. Plus le cercle est grand, plus la séance du jour y travaille.</p>' + coachStand(A, P) + '</div>';
+    if (A.constats.length) {
+      h += '<div class="card"><h2>Ce que disent vos tirs</h2>';
+      A.constats.slice(0, 5).forEach(function (c, i) {
+        h += '<div class="constat' + (c.bon ? ' bon' : '') + '"><div class="row" style="justify-content:space-between;gap:8px"><b>' + (i + 1) + '. ' + esc(c.titre) + '</b><span class="pill">' + c.confiance + '</span></div><p class="small" style="margin-top:4px">' + esc(c.fait) + '</p><p class="small muted conseil">' + esc(c.conseil) + '</p></div>';
+      });
+      h += '<p class="small muted" style="margin-top:8px">« Fiable » : plus de 120 plateaux ; « probable » : plus de 50 ; « à confirmer » : en dessous. Les comparaisons sont faites à poste égal.</p></div>';
+    } else if (A.tirs >= 25) h += '<div class="card"><h2>Ce que disent vos tirs</h2><p class="muted">Rien ne ressort nettement : vos postes et vos séries sont homogènes. La séance garde un équilibre sur les 5 postes.</p></div>';
+    h += '<div class="card"><h2>Votre séance du jour</h2><p class="small muted">' + NB + ' plateaux, construits sur vos résultats. Elle change à chaque séance notée : le coach s\'adapte.</p><div class="blocs">';
+    P.blocs.forEach(function (b) {
+      var ch = (b.postes || Array(b.n + 1).join('x').split('').map(function () { return b.poste; })).map(function (p) { return '<i>' + p + '</i>'; }).join('');
+      h += '<div class="bloc ' + b.type + '"><div class="row" style="justify-content:space-between"><b>' + (b.type === 'echauffement' ? 'Échauffement' : b.type === 'final' ? 'Final' : 'Poste ' + b.poste) + '</b><span class="small muted">' + b.n + ' plateau' + (b.n > 1 ? 'x' : '') + (b.cible ? ' · objectif ' + b.cible + ' %' : '') + '</span></div><div class="chips2">' + ch + '</div><p class="small muted">' + esc(b.but) + '</p></div>';
+    });
+    h += '</div><p class="small muted" style="margin-top:10px">Lancer la séance sur :</p><div class="row" style="gap:8px"><button class="primary" data-act="coachgo" data-p="A">DTL B</button><button class="primary" data-act="coachgo" data-p="C">DTL A</button></div><p class="small muted" style="margin-top:8px">La feuille indique le poste de chaque plateau. Sur une console du club, le poste écouté suit le programme tout seul.</p></div>';
+    return h;
+  }
+  function coachBilan(s) {
+    if (!s || !s.prog || s.tireurs.length !== 1) return '';
+    var k = slug(s.tireurs[0].nom), av = {}; Object.keys(st.ses).forEach(function (id) { if (id !== s.id && st.ses[id] !== s) av[id] = st.ses[id]; });
+    var A = COACH.analyser(av, k, slug), L = COACH.bilanSeance(s, 0, A), h = '<div class="card"><h2>Bilan de la séance</h2><p class="small muted">Réussite au 1er coup pendant la séance, comparée à votre moyenne à chaque poste.</p>';
+    L.sort(function (a, b) { return a.poste - b.poste; }).forEach(function (x) { var d = x.avant === null ? null : Math.round(100 * (x.p1 - x.avant)); h += '<div class="item"><span>Poste ' + x.poste + ' · ' + x.n + ' pl.</span><b>' + Math.round(100 * x.p1) + ' %' + (d === null ? '' : ' <small style="color:' + (d >= 0 ? 'var(--ok-ink)' : 'var(--ko)') + '">' + (d >= 0 ? '+' : '') + d + '</small>') + '</b></div>'; });
+    return h + '<button data-act="tireur" data-k="' + k + '" data-c="1">Voir mon coach</button></div>';
   }
   function vCompte() { return entete('Mon compte', 'accueil') + '<div class="cptr">' + (st.apres && !st.membre ? '<p class="cpth">Connectez-vous pour noter une planche.</p>' : '') + (st.membre ? '<div class="cptl"><button data-act="tireur" data-k="' + st.membre.k + '">Mes statistiques</button><button data-act="aller" data-e="historique">Mes feuilles</button></div>' : '') + '<div class="simu" id="cpt-simu" hidden>Compte d\'essai · recharge par carte simulée · aucun paiement réel</div><section class="carte" id="cpt-vue"></section></div>'; }
   function vDirect() {
@@ -1256,6 +1506,7 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
     }
     var ids = Object.keys(st.lic).sort(function (a, b) { return st.lic[a].nom.localeCompare(st.lic[b].nom, 'fr'); });
     if (HORS) h += '<div class="card"><h2>Lanceurs</h2><p class="small muted">Plateaux lancés à chaque pas de tir depuis le dernier rechargement. Indiquez la capacité pour être prévenu quand il faut recharger.</p>' + ['A', 'B', 'C'].map(function (l) { var o = st.lanceurs[l] || {}, n = lancCompte(l); return '<div class="item col"><span><b>' + STAND[l] + '</b> · ' + n + ' plateaux lancés' + (o.depuis ? ' depuis le ' + fdate(o.depuis) : '') + (o.cap ? ' · reste environ ' + Math.max(0, o.cap - n) + ' sur ' + o.cap : '') + '</span><span class="row"><input type="number" inputmode="numeric" id="lc_' + l + '" placeholder="Capacité" value="' + (o.cap || '') + '" style="flex:1;min-width:90px"><button data-act="lancre" data-p="' + l + '">Rechargé</button></span></div>'; }).join('') + '<button data-act="lancsave">Enregistrer les capacités</button></div>';
+    if (HORS) h += '<div class="card"><h2>Mode de l\'appli</h2><p class="small muted">' + (DEMO ? '<b>Démo</b> : les feuilles de démonstration (fausses données) sont visibles par tous, et les planches notées dans ce mode sont marquées « démo ».' : '<b>Réel</b> : seules les vraies feuilles sont visibles. Les feuilles de démonstration et celles notées en mode Démo sont masquées.') + ' Le mode vaut pour tous les téléphones et l\'écran du club ; seul l\'administrateur peut le changer.</p><div class="chips"><button' + (DEMO ? ' class="primary"' : '') + ' data-act="mode" data-v="demo">Démo</button><button' + (!DEMO ? ' class="primary"' : '') + ' data-act="mode" data-v="reel">Réel</button></div>' + (st.modeAsk ? '<p class="small" style="margin-top:8px">' + (st.modeAsk === 'reel' ? 'Passer en mode Réel : les données de démonstration disparaissent de tous les téléphones.' : 'Repasser en mode Démo : les fausses données réapparaissent pour tout le monde.') + '</p><button class="primary" data-act="modeOk">Confirmer</button>' : '') + '</div>';
     var cc = st.cc || {}, pr = cc.per || 'jamais';
     if (HORS) h += '<div class="card"><h2>Code du club</h2>' + (cc.code ? '<p>Code actuel : <b style="font-size:26px;letter-spacing:3px">' + esc(cc.code) + '</b><br><span class="small muted">défini le ' + fdate(cc.maj) + '</span></p>' : '<p class="small muted">' + (MEMBRES ? 'Un code est en service mais il n\'est pas enregistré ici : saisissez le code actuel et un nouveau code.' : 'Aucun code défini : tout le monde peut noter avec le QR code. Définir un code réserve la notation aux membres connectés.') + '</p>') +
       '<p class="small muted">Renouvellement automatique du code</p><div class="chips">' + [['jamais', 'Jamais'], ['jour', 'Chaque jour'], ['semaine', 'Chaque semaine']].map(function (x) { return '<button' + (pr === x[0] ? ' class="primary"' : '') + ' data-act="codeper" data-v="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div><p class="small muted">Le nouveau code est tiré au sort quand vous ouvrez cet espace pour la première fois du jour ou de la semaine. Les membres doivent alors se reconnecter avec le nouveau code.</p>' +
@@ -1277,7 +1528,7 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
   }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) veille(); });
   function render() {
-    var v = { accueil: vAccueil, planche: vPlanche, tir: vTir, resultat: vResultat, historique: vHisto, licencies: vAccueil, club: vClub, general: vGeneral, direct: vDirect, pas: vPas, tireur: vTireur, membre: vMembre, compte: vCompte, avatar: vAvatar, fusil: vFusil, concours: vConcours, conc: vConc, securite: vSecu }[st.ecran] || vAccueil;
+    var v = { accueil: vAccueil, planche: vPlanche, tir: vTir, resultat: vResultat, historique: vHisto, licencies: vAccueil, club: vClub, general: vGeneral, direct: vDirect, pas: vPas, tireur: vTireur, coach: vCoach, membre: vMembre, compte: vCompte, avatar: vAvatar, fusil: vFusil, concours: vConcours, conc: vConc, securite: vSecu }[st.ecran] || vAccueil;
     app.innerHTML = v(); app.classList.toggle('large', st.ecran === 'direct'); veille();
     if (st.ecran === 'compte' && window.BTCCompte) window.BTCCompte.monter();
     if (st.ecran !== ecranVu) { ecranVu = st.ecran; app.classList.remove('in'); void app.offsetWidth; app.classList.add('in'); }
@@ -1800,7 +2051,7 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
       if (ap) { SY.apercu(st.membre.av || st.av[st.membre.k] || avDef(0)); SY.go(); return; }
       if (fin) { SY.podium(classement(fin).slice(0, 3).map(function (x, n) { return { i: x.i, place: n, txt: x.rang + '. ' + nomCourt(x.nom) + ' · ' + x.total }; }), avs(fin)); SY.go(); return; }
       var e = etat(s), X = [-3, -1.5, 0, 1.5, 3], pris = {}, pos = [];
-      for (var q = 0; q < e.N; q++) { var i = (e.i + q) % e.N, k = (s.disc !== 'DTL' && i < e.i) ? e.k + 1 : e.k, po = posteDe(s.disc, i, Math.min(k, NB - 1)); pos[i] = { x: X[po - 1], z: pris[po] ? 2.1 : 0 }; pris[po] = 1; }
+      for (var q = 0; q < e.N; q++) { var i = (e.i + q) % e.N, k = (s.disc !== 'DTL' && i < e.i) ? e.k + 1 : e.k, po = posteDe(s.disc, i, Math.min(k, NB - 1), s); pos[i] = { x: X[po - 1], z: pris[po] ? 2.1 : 0 }; pris[po] = 1; }
       SY.maj({ disc: s.disc, pos: pos, av: avs(s), noms: s.tireurs.map(function (t) { return t.nom; }), actif: (e.fini || e.rotation) ? -1 : e.i }, box.querySelector('.cap')); SY.go();
     } catch (err) { SY = null; box.classList.remove('on'); }
   }
@@ -1920,6 +2171,10 @@ if (typeof module !== 'undefined') module.exports = { posteDe: posteDe, pts: pts
     else if (a === 'chip') { var p = st.planche, j = p.noms.findIndex(function (n) { return !n.trim(); }); if (j >= 0) p.noms[j] = b.dataset.n; }
     else if (a === 'demarrer') return demarrer();
     else if (a === 'preparer') return demarrer(true);
+    else if (a === 'mode') { if (!st.clubOk) return; var mv = b.dataset.v; st.modeAsk = (mv === 'demo') === DEMO ? null : mv; }
+    else if (a === 'modeOk') { if (!st.clubOk || !st.modeAsk) return; var md = st.modeAsk === 'demo'; b.disabled = true; modeSauve(md).then(function (r) { st.modeAsk = null; if (r.ok) { modeAppliquer(md); st.msg = ''; } else { st.msg = 'Changement refusé : reconnectez-vous à l\'espace administrateur.'; render(); } }, function () { st.msg = 'Pas de réseau : changement impossible.'; render(); }); return; }
+    else if (a === 'tireur' && b.dataset.c) { st.tireur = b.dataset.k; st.retourT = st.ecran === 'membre' ? 'membre' : st.retourT; st.ecran = 'coach'; window.scrollTo(0, 0); }
+    else if (a === 'coachgo') { var ck = st.tireur, cn = nomDe(ck); if (!cn) return; var CA = COACH.analyser(st.ses, ck, slug), CP = COACH.programme(CA, NB, coachGraine(ck)); st.planche = { disc: 'DTL', noms: [cn, '', '', '', ''], memo: {}, pas: b.dataset.p, prog: CP.ordre }; st.msg = ''; return demarrer(false); }
     else if (a === 'noter') return noter(+b.dataset.r);
     else if (a === 'annuler') { s = st.cours; if (s && s.tirs.length) { if (SY) SY.stop(); s.tirs.pop(); s.ack = 0; if (etat(s).rotation) s.ack = s.tirs.length; saveLocal(); vivre(); } }
     else if (a === 'pret') { st.cours.ack = st.cours.tirs.length; saveLocal(); direTireur(); }
